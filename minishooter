@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mini Shooter</title>
+<style>
+  html,body{height:100%;margin:0;font-family:Inter,system-ui;background:linear-gradient(135deg,#0f172a,#1e293b);color:white;overflow:hidden}
+  .lobby{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%}
+  .panel{background:rgba(255,255,255,0.05);padding:20px 40px;border-radius:16px;box-shadow:0 0 30px rgba(0,0,0,0.4);text-align:center}
+  h1{margin:0 0 10px}
+  button{cursor:pointer;border:none;background:#60a5fa;color:white;padding:10px 20px;border-radius:8px;margin-top:10px;font-weight:bold}
+  .shop{margin-top:20px;text-align:left;max-height:200px;overflow:auto;background:rgba(255,255,255,0.05);padding:10px;border-radius:10px}
+  .skin{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+  .swatch{width:40px;height:30px;border-radius:6px}
+  #gameScreen{display:none;position:fixed;inset:0;background:#071325}
+  canvas{width:100%;height:100%;display:block}
+  .hud{position:absolute;top:10px;left:10px;background:rgba(0,0,0,0.4);padding:10px;border-radius:10px}
+  .endPanel{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.7)}
+  .card{background:rgba(255,255,255,0.1);padding:20px;border-radius:12px;text-align:center}
+</style>
+</head>
+<body>
+<div id="lobby" class="lobby">
+  <div class="panel">
+    <h1>Mini Shooter</h1>
+    <p>Dinero: <span id="moneyDisplay">$0</span></p>
+    <button id="playBtn">Jugar</button>
+    <h3>Tienda de Skins</h3>
+    <div class="shop" id="shop"></div>
+  </div>
+</div>
+
+<div id="gameScreen">
+  <canvas id="game"></canvas>
+  <div class="hud">Vida: <span id="hp">100</span> | Kills: <span id="kills">0</span> | Balas: <span id="ammo">10</span></div>
+  <div class="endPanel" id="endPanel">
+    <div class="card">
+      <h2>Fin de la partida</h2>
+      <p id="result"></p>
+      <button id="backLobby">Volver al Lobby</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let W, H;
+function resize(){ W = canvas.width = innerWidth; H = canvas.height = innerHeight; }
+window.addEventListener('resize', resize); resize();
+
+let money = parseInt(localStorage.getItem('money') || '0');
+let ownedSkins = JSON.parse(localStorage.getItem('skins') || '[]');
+let currentSkin = localStorage.getItem('skin') || '#60a5fa';
+
+document.getElementById('moneyDisplay').textContent = `$${money}`;
+const shop = document.getElementById('shop');
+const skins = [
+  {name:'Azul', color:'#60a5fa', price:0},
+  {name:'Rojo', color:'#ef4444', price:200},
+  {name:'Verde', color:'#22c55e', price:300},
+  {name:'Amarillo', color:'#facc15', price:400},
+];
+
+function renderShop(){
+  shop.innerHTML = '';
+  skins.forEach(s=>{
+    const div=document.createElement('div');
+    div.className='skin';
+    div.innerHTML = `
+      <span>${s.name} - $${s.price}</span>
+      <div style="background:${s.color}" class="swatch"></div>
+      <button>${ownedSkins.includes(s.color)?'Equipar':'Comprar'}</button>`;
+    const btn=div.querySelector('button');
+    btn.onclick=()=>{
+      if(ownedSkins.includes(s.color)){
+        currentSkin=s.color;
+        localStorage.setItem('skin',currentSkin);
+      } else if(money>=s.price){
+        money-=s.price;
+        ownedSkins.push(s.color);
+        localStorage.setItem('money',money);
+        localStorage.setItem('skins',JSON.stringify(ownedSkins));
+      }
+      document.getElementById('moneyDisplay').textContent=`$${money}`;
+      renderShop();
+    };
+    shop.appendChild(div);
+  });
+}
+renderShop();
+
+const keys={};window.addEventListener('keydown',e=>keys[e.key.toLowerCase()]=true);
+window.addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+const mouse={x:0,y:0,down:false};
+canvas.addEventListener('mousemove',e=>{mouse.x=e.clientX;mouse.y=e.clientY});
+canvas.addEventListener('mousedown',()=>mouse.down=true);
+canvas.addEventListener('mouseup',()=>mouse.down=false);
+
+const DAMAGE=10, SPEED=200, BULLET_SPEED=700, RADIUS=15;
+let player,bots=[],bullets=[];
+let ammo=10, lastShot=0, shots=0, reloading=false, kills=0, ended=false;
+
+class Entity{
+  constructor(x,y,color,isBot=false){
+    this.x=x;this.y=y;this.hp=100;this.color=color;this.isBot=isBot;this.target=null;
+  }
+}
+
+function startGame(){
+  document.getElementById('lobby').style.display='none';
+  document.getElementById('gameScreen').style.display='block';
+  player=new Entity(W/2,H/2,currentSkin,false);
+  bots=[]; bullets=[]; kills=0; ammo=10; shots=0; reloading=false; ended=false;
+  for(let i=0;i<5;i++){
+    bots.push(new Entity(Math.random()*W,Math.random()*H,'#ef4444',true));
+  }
+  loop();
+}
+
+function shoot(entity){
+  if(reloading)return;
+  const now=Date.now();
+  if(now-lastShot<1000)return;
+  if(shots>=10){
+    reloading=true;
+    setTimeout(()=>{reloading=false;shots=0;ammo=10;},4000);
+    return;
+  }
+  lastShot=now;
+  shots++; ammo--;
+  let targetX=mouse.x, targetY=mouse.y;
+  if(entity.isBot && entity.target){ targetX=entity.target.x; targetY=entity.target.y; }
+  const dx=targetX-entity.x, dy=targetY-entity.y, l=Math.hypot(dx,dy)||1;
+  bullets.push({x:entity.x,y:entity.y,vx:dx/l*BULLET_SPEED,vy:dy/l*BULLET_SPEED,owner:entity});
+}
+
+function loop(){
+  if(ended)return;
+  ctx.clearRect(0,0,W,H);
+  if(keys['w'])player.y-=SPEED/60;
+  if(keys['s'])player.y+=SPEED/60;
+  if(keys['a'])player.x-=SPEED/60;
+  if(keys['d'])player.x+=SPEED/60;
+  if(mouse.down)shoot(player);
+
+  // bots behavior
+  bots.forEach(bot=>{
+    if(!bot.hp)return;
+    if(!bot.target || Math.random()<0.01){
+      const all=[player,...bots.filter(b=>b!==bot && b.hp>0)];
+      bot.target=all[Math.floor(Math.random()*all.length)];
+    }
+    const dx=bot.target.x-bot.x, dy=bot.target.y-bot.y, dist=Math.hypot(dx,dy);
+    if(dist>150){bot.x+=dx/dist*SPEED/100;bot.y+=dy/dist*SPEED/100;}
+    if(Math.random()<0.02)shoot(bot);
+  });
+
+  // bullets
+  bullets.forEach(b=>{
+    b.x+=b.vx/60; b.y+=b.vy/60;
+    ctx.fillStyle='yellow';
+    ctx.beginPath();ctx.arc(b.x,b.y,3,0,Math.PI*2);ctx.fill();
+    [...bots,player].forEach(t=>{
+      if(t.hp>0 && t!==b.owner && Math.hypot(t.x-b.x,t.y-b.y)<RADIUS){
+        t.hp-=DAMAGE; b.x=-9999;
+        if(t.hp<=0 && b.owner===player){kills++;}
+      }
+    });
+  });
+
+  // draw
+  const entities=[player,...bots.filter(b=>b.hp>0)];
+  entities.forEach(e=>{
+    ctx.fillStyle=e.color;
+    ctx.beginPath();ctx.arc(e.x,e.y,RADIUS,0,Math.PI*2);ctx.fill();
+  });
+
+  // HUD
+  document.getElementById('hp').textContent=player.hp;
+  document.getElementById('kills').textContent=kills;
+  document.getElementById('ammo').textContent=ammo;
+
+  if(player.hp<=0){endGame('lose');}
+  if(bots.every(b=>b.hp<=0)){endGame('win');}
+  requestAnimationFrame(loop);
+}
+
+function endGame(result){
+  ended=true;
+  let reward=0;
+  if(result==='win'){reward=kills*50;money+=reward;}
+  else{reward=-100;money=Math.max(0,money+reward);}
+  localStorage.setItem('money',money);
+  document.getElementById('moneyDisplay').textContent=`$${money}`;
+  document.getElementById('result').textContent=`Has ${result==='win'?'ganado':'perdido'} $${Math.abs(reward)}`;
+  document.getElementById('endPanel').style.display='flex';
+}
+
+document.getElementById('playBtn').onclick=startGame;
+document.getElementById('backLobby').onclick=()=>{
+  document.getElementById('endPanel').style.display='none';
+  document.getElementById('lobby').style.display='flex';
+  document.getElementById('gameScreen').style.display='none';
+};
+</script>
+</body>
+</html>
